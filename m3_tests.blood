@@ -1,0 +1,47 @@
+namespace nebula.m3
+
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0001 }
+
+test "cross of x and y is z" {
+    let c = v3(1.0, 0.0, 0.0).cross(v3(0.0, 1.0, 0.0))
+    assert near(c.x, 0.0) && near(c.y, 0.0) && near(c.z, 1.0)
+}
+
+test "norm gives length one" {
+    assert near(v3(3.0, 4.0, 12.0).norm().len(), 1.0)
+}
+
+test "a quarter turn around y moves x to minus z" {
+    let p = v3(1.0, 0.0, 0.0).rot_y(std.f32.HALF_PI)
+    assert near(p.x, 0.0) && near(p.z, -1.0)
+}
+
+test "rotation keeps length" {
+    let p = v3(0.3, -1.2, 2.0)
+    assert near(p.rot_x(0.7).rot_y(1.9).rot_z(-2.4).len(), p.len())
+}
+
+test "the origin projects to the screen centre" {
+    let cam = Cam { yaw: 0.4, pitch: 0.2, dist: 4.0, focal: 800.0, cx: 300.0, cy: 200.0 }
+    let s = cam.project(cam.view(v3(0.0, 0.0, 0.0)))
+    assert near(s.x, 300.0) && near(s.y, 200.0) && near(s.k, 200.0)
+}
+
+test "nearer points look bigger" {
+    let cam = Cam { yaw: 0.0, pitch: 0.0, dist: 4.0, focal: 800.0, cx: 0.0, cy: 0.0 }
+    let near_pt = cam.project(v3(1.0, 0.0, -1.0))
+    let far_pt = cam.project(v3(1.0, 0.0, 1.0))
+    assert near_pt.x > far_pt.x
+}
+
+test "a point behind the camera has zero scale" {
+    let cam = Cam { yaw: 0.0, pitch: 0.0, dist: 4.0, focal: 800.0, cx: 0.0, cy: 0.0 }
+    assert cam.project(v3(0.0, 0.0, -5.0)).k == 0.0
+}
+
+test "area sign flips with winding" {
+    let a = Spot { x: 0.0, y: 0.0, z: 0.0, k: 1.0 }
+    let b = Spot { x: 1.0, y: 0.0, z: 0.0, k: 1.0 }
+    let c = Spot { x: 0.0, y: 1.0, z: 0.0, k: 1.0 }
+    assert area2(a, b, c) > 0.0 && area2(a, c, b) < 0.0
+}

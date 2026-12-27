@@ -1,0 +1,329 @@
+/// The 3D viewport: a software renderer that turns models into shaded 2D triangles every frame.
+/// Each model is a surface `(u, v) -> point, normal, colour`. Points are turned by the camera,
+/// lit, projected, and collected with a depth; `Frame.sorted` then orders them far to near so
+/// nearer triangles cover farther ones.
+namespace nebula.scene
+
+/// Triangles waiting to be drawn, each with the depth it sits at.
+pub struct Frame {
+    tris: Vec<ui.engine.TriInst> = []
+    depth: Vec<f32> = []
+}
+
+/// Depths outside `-DEPTH_SPAN..DEPTH_SPAN` are treated as the nearest or farthest layer.
+pub const DEPTH_SPAN: f32 = 2.7
+const LAYERS: u64 = 256u64
+/// All three edges exact: neighbouring triangles of a solid model meet with no seam.
+const SHARP: u32 = 56u32
+const TAU: f32 = 6.2831855
+
+pub fn Frame.tri(mut f: Frame, a: nebula.m3.Spot, b: nebula.m3.Spot, c: nebula.m3.Spot, ia: ui.Color, ib: ui.Color, ic: ui.Color, z: f32, flags: u32) {
+    f.tris.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, ia, ib, ic, 1.0, ui.engine.NO_CLIP, flags))
+    f.depth.push(z)
+}
+
+fn spot(x: f32, y: f32) -> nebula.m3.Spot { nebula.m3.Spot { x, y, z: 0.0, k: 1.0 } }
+
+/// A straight line from `a` to `b`, `width` points wide, fading from `ia` to `ib`.
+pub fn Frame.ribbon(mut f: Frame, a: nebula.m3.Spot, b: nebula.m3.Spot, width: f32, ia: ui.Color, ib: ui.Color, z: f32) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let l = std.f32.sqrt(dx * dx + dy * dy)
+    if l < 0.01 { return }
+    let nx = -dy / l * width * 0.5
+    let ny = dx / l * width * 0.5
+    let a0 = spot(a.x + nx, a.y + ny)
+    let a1 = spot(a.x - nx, a.y - ny)
+    let b0 = spot(b.x + nx, b.y + ny)
+    let b1 = spot(b.x - nx, b.y - ny)
+    f.tri(a0, b0, b1, ia, ib, ib, z, 0u32)
+    f.tri(a0, b1, a1, ia, ib, ia, z, 0u32)
+}
+
+/// A soft round glow centred on `s`: full `ink` in the middle, clear at radius `r`.
+pub fn Frame.glow(mut f: Frame, s: nebula.m3.Spot, r: f32, ink: ui.Color, z: f32) {
+    let clear = ink.with_alpha(0.0)
+    let n: u64 = 14
+    for i in 0..n {
+        let a0 = i.to_f32() / n.to_f32() * TAU
+        let a1 = (i + 1).to_f32() / n.to_f32() * TAU
+        let p0 = spot(s.x + std.f32.cos(a0) * r, s.y + std.f32.sin(a0) * r)
+        let p1 = spot(s.x + std.f32.cos(a1) * r, s.y + std.f32.sin(a1) * r)
+        f.tri(s, p0, p1, ink, clear, clear, z, 0u32)
+    }
+}
+
+fn layer(z: f32) -> u64 {
+    let q = (z + DEPTH_SPAN) / (2.0 * DEPTH_SPAN)
+    let near_first = (std.f32.clamp(q, 0.0, 1.0) * (LAYERS - 1).to_f32()).to_u64()
+    LAYERS - 1 - near_first
+}
+
+/// The triangles ordered far to near. Triangles at the same depth keep the order they were added in.
+pub fn Frame.sorted(f: Frame) -> Vec<ui.engine.TriInst> {
+    let n = f.tris.len()
+    let starts: [u64; 257] = [0u64; 257]
+    let keys: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        let k = layer(f.depth[i])
+        keys.push(k)
+        starts[k + 1] += 1
+    }
+    for k in 0..LAYERS { starts[k + 1] += starts[k] }
+    let out = Vec.filled<ui.engine.TriInst>(n, ui.engine.tri_zero())
+    for i in 0..n {
+        let k = keys[i]
+        out[starts[k]] = f.tris[i]
+        starts[k] += 1
+    }
+    out
+}
+
+/// One point of a model's surface: where it is, which way it faces, its colour (linear RGB in
+/// a `V3`), and how much it glows on its dark side.
+@derive(Copy)
+pub struct Sample { p: nebula.m3.V3, n: nebula.m3.V3, rgb: nebula.m3.V3, glow: f32 = 0.0 }
+
+@derive(Copy)
+struct Vert { s: nebula.m3.Spot, ink: ui.Color }
+
+fn mix(a: nebula.m3.V3, b: nebula.m3.V3, t: f32) -> nebula.m3.V3 {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    a.scale(1.0 - k).add(b.scale(k))
+}
+
+fn hash(x: f32) -> f32 { std.f32.fract(std.f32.abs(std.f32.sin(x) * 43758.547)) }
+
+/// A planet: oceans, land, ice caps, and city lights on the night side. `spin` turns it.
+pub fn globe(u: f32, v: f32, spin: f32) -> Sample {
+    let lon = u * TAU
+    let lat = (v - 0.5) * 3.1415927
+    let cl = std.f32.cos(lat)
+    let n = nebula.m3.v3(cl * std.f32.cos(lon), std.f32.sin(lat), cl * std.f32.sin(lon))
+    let m = lon + 0.6
+    let land = std.f32.sin(3.0 * m + 1.7 * std.f32.sin(2.0 * lat)) * std.f32.cos(2.3 * lat - 0.6)
+        + 0.45 * std.f32.sin(7.0 * m + 4.0 * lat) + 0.25 * std.f32.cos(11.0 * m - 6.0 * lat)
+    let deep = nebula.m3.v3(0.004, 0.035, 0.24)
+    let shallow = nebula.m3.v3(0.01, 0.20, 0.52)
+    let green = nebula.m3.v3(0.03, 0.36, 0.11)
+    let sand = nebula.m3.v3(0.42, 0.33, 0.12)
+    let ice = nebula.m3.v3(0.86, 0.92, 1.0)
+    let rgb = if land > 0.32 { mix(green, sand, (land - 0.32) * 1.6) } else { mix(deep, shallow, (land + 1.0) * 0.72) }
+    let polar = std.f32.abs(lat) - 1.12 + 0.08 * std.f32.sin(5.0 * lon)
+    if polar > 0.0 { rgb = mix(rgb, ice, polar * 9.0) }
+    let lights = if land > 0.36 && polar <= 0.0 && hash(u * 913.7 + v * 377.3) > 0.72 { 1.0 } else { 0.0 }
+    Sample { p: n.scale(1.25).rot_y(spin), n: n.rot_y(spin), rgb, glow: lights }
+}
+
+fn knot_curve(phi: f32) -> nebula.m3.V3 {
+    let r = 2.0 + std.f32.cos(3.0 * phi)
+    nebula.m3.v3(r * std.f32.cos(2.0 * phi), r * std.f32.sin(2.0 * phi), std.f32.sin(3.0 * phi)).scale(0.46)
+}
+
+/// A trefoil knot as a tube, with colour bands that travel along it over time `t`.
+pub fn knot(u: f32, v: f32, t: f32) -> Sample {
+    let phi = u * TAU
+    let c = knot_curve(phi)
+    let tan = knot_curve(phi + 0.01).sub(knot_curve(phi - 0.01)).norm()
+    let side = tan.cross(c).norm()
+    let up = side.cross(tan)
+    let th = v * TAU
+    let n = up.scale(std.f32.cos(th)).add(side.scale(std.f32.sin(th)))
+    let hue = u * 3.0 + t * 0.12
+    let rgb = nebula.m3.v3(
+        0.5 + 0.5 * std.f32.cos(TAU * hue),
+        0.5 + 0.5 * std.f32.cos(TAU * (hue + 0.33)),
+        0.5 + 0.5 * std.f32.cos(TAU * (hue + 0.67)),
+    )
+    let band = std.f32.sin(u * TAU * 24.0 - t * 3.0)
+    let lit = if band > 0.55 { 1.0 } else { 0.0 }
+    let tilt = t * 0.31
+    Sample {
+        p: c.add(n.scale(0.26)).rot_x(tilt)
+        n: n.rot_x(tilt)
+        rgb: mix(rgb.scale(0.85), nebula.m3.v3(1.0, 1.0, 1.0), lit * 0.35)
+        glow: lit * 0.5
+    }
+}
+
+fn wave(x: f32, z: f32, t: f32) -> f32 {
+    let ripple = std.f32.sin(std.f32.sqrt(x * x + z * z) * 5.2 - t * 2.4)
+    0.2 * std.f32.sin(2.6 * x + t * 1.3) * std.f32.cos(2.2 * z + 0.8 * t)
+        + 0.09 * std.f32.sin(5.1 * (x + z) - 1.7 * t)
+        + 0.16 * ripple * std.f32.exp(-(x * x + z * z) * 0.9)
+}
+
+/// A moving wave field, coloured by height.
+pub fn terrain(u: f32, v: f32, t: f32) -> Sample {
+    let x = (u - 0.5) * 2.5
+    let z = (v - 0.5) * 2.5
+    let y = wave(x, z, t)
+    let e: f32 = 0.02
+    let dx = (wave(x + e, z, t) - y) / e
+    let dz = (wave(x, z + e, t) - y) / e
+    let n = nebula.m3.v3(-dx, 1.0, -dz).norm()
+    let low = nebula.m3.v3(0.07, 0.01, 0.30)
+    let mid = nebula.m3.v3(0.85, 0.05, 0.50)
+    let high = nebula.m3.v3(1.0, 0.62, 0.10)
+    let k = (y + 0.3) / 0.6
+    let rgb = if k < 0.5 { mix(low, mid, k * 2.0) } else { mix(mid, high, (k - 0.5) * 2.0) }
+    Sample { p: nebula.m3.v3(x, y - 0.15, z), n, rgb, glow: std.f32.clamp(k - 0.75, 0.0, 1.0) }
+}
+
+/// The colour of a surface point seen by the camera: sunlight, a shiny spot, a blue edge glow,
+/// and any glow of its own on the dark side. `n` is the normal in camera space.
+pub fn light(smp: Sample, n: nebula.m3.V3, two_sided: bool, alpha: f32) -> ui.Color {
+    let nn = if two_sided && n.z > 0.0 { n.scale(-1.0) } else { n }
+    let sun = nebula.m3.v3(-0.46, 0.55, -0.70)
+    let diff = std.f32.max(nn.dot(sun), 0.0)
+    let facing = std.f32.max(-nn.z, 0.0)
+    let edge = (1.0 - facing) * (1.0 - facing) * (1.0 - facing)
+    let half = nebula.m3.v3(-0.25, 0.30, -0.92)
+    let s1 = std.f32.max(nn.dot(half), 0.0)
+    let s2 = s1 * s1
+    let s4 = s2 * s2
+    let s8 = s4 * s4
+    let shine = s8 * s8 * s8 * 0.16
+    let k = 0.06 + 0.98 * diff
+    let night = smp.glow * std.f32.clamp(1.0 - diff * 6.0, 0.0, 1.0)
+    ui.Color {
+        r: smp.rgb.x * k + shine + edge * 0.05 + night * 0.9
+        g: smp.rgb.y * k + shine + edge * 0.22 + night * 0.55
+        b: smp.rgb.z * k + shine + edge * 0.50 + night * 0.18
+        a: alpha
+    }
+}
+
+fn surface(kind: u8, u: f32, v: f32, t: f32) -> Sample {
+    if kind == nebula.sim.MESH_GLOBE { return globe(u, v, t * 0.25) }
+    if kind == nebula.sim.MESH_TORUS { return knot(u, v, t) }
+    terrain(u, v, t)
+}
+
+fn shrink(a: nebula.m3.Spot, cx: f32, cy: f32, k: f32) -> nebula.m3.Spot {
+    nebula.m3.Spot { x: cx + (a.x - cx) * k, y: cy + (a.y - cy) * k, z: a.z, k: a.k }
+}
+
+priv fn face(mut f: Frame, a: Vert, b: Vert, c: Vert, cull: bool, holo: bool) {
+    if a.s.k == 0.0 || b.s.k == 0.0 || c.s.k == 0.0 { return }
+    let area = nebula.m3.area2(a.s, b.s, c.s)
+    if std.f32.abs(area) < 0.02 { return }
+    if cull && !holo && area < 0.0 { return }
+    let z = (a.s.z + b.s.z + c.s.z) / 3.0
+    if holo {
+        let cx = (a.s.x + b.s.x + c.s.x) / 3.0
+        let cy = (a.s.y + b.s.y + c.s.y) / 3.0
+        f.tri(shrink(a.s, cx, cy, 0.8), shrink(b.s, cx, cy, 0.8), shrink(c.s, cx, cy, 0.8), a.ink, b.ink, c.ink, z, 0u32)
+    } else {
+        f.tri(a.s, b.s, c.s, a.ink, b.ink, c.ink, z, SHARP)
+    }
+}
+
+/// Adds a model sampled on a `nu` by `nv` grid. `cull` drops triangles that face away, which is
+/// right for closed shapes; hologram mode keeps them and draws see-through panels with gaps.
+priv fn model(mut f: Frame, cam: nebula.m3.Cam, kind: u8, t: f32, nu: u64, nv: u64, cull: bool, holo: bool) {
+    let cols = nu + 1
+    let verts: Vec<Vert> = Vec.with_capacity<Vert>(cols * (nv + 1))
+    let alpha: f32 = if holo { 0.62 } else { 1.0 }
+    for j in 0..=nv {
+        for i in 0..=nu {
+            let smp = surface(kind, i.to_f32() / nu.to_f32(), j.to_f32() / nv.to_f32(), t)
+            let ink = light(smp, cam.view(smp.n), !cull || holo, alpha)
+            verts.push(Vert { s: cam.project(cam.view(smp.p)), ink })
+        }
+    }
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = verts[j * cols + i]
+            let b = verts[j * cols + i + 1]
+            let c = verts[(j + 1) * cols + i + 1]
+            let d = verts[(j + 1) * cols + i]
+            face(mut f, a, c, b, cull, holo)
+            face(mut f, a, d, c, cull, holo)
+        }
+    }
+}
+
+/// Distant stars behind the model. They drift slowly as the camera turns, and twinkle.
+pub fn stars(mut f: Frame, cam: nebula.m3.Cam, t: f32, w: f32, h: f32) {
+    let slow = nebula.m3.Cam { yaw: cam.yaw * 0.2, pitch: cam.pitch * 0.5, dist: cam.dist, focal: cam.focal, cx: cam.cx, cy: cam.cy }
+    for i in 0..140u64 {
+        let fi = i.to_f32()
+        let y = hash(fi * 12.9898 + 1.0) * 2.0 - 1.0
+        let lon = hash(fi * 78.233 + 2.0) * TAU
+        let r = std.f32.sqrt(std.f32.max(1.0 - y * y, 0.0))
+        let p = slow.view(nebula.m3.v3(r * std.f32.cos(lon), y, r * std.f32.sin(lon)).scale(9.0))
+        if p.z < 1.0 { continue }
+        let s = slow.project(p)
+        if s.x < 0.0 || s.x > w || s.y < 0.0 || s.y > h { continue }
+        let twinkle = 0.55 + 0.45 * std.f32.sin(t * (1.5 + hash(fi) * 3.0) + fi)
+        let size = 1.3 + hash(fi * 3.7) * 2.2
+        let warm = hash(fi * 9.1)
+        let ink = ui.Color { r: 0.75 + warm * 0.25, g: 0.85, b: 1.0 - warm * 0.3, a: twinkle }
+        f.glow(s, size, ink, DEPTH_SPAN)
+    }
+}
+
+/// One satellite orbit: a ring that is brightest just behind the satellite, and the satellite
+/// itself as a glowing dot. The ring is cut into short pieces so the planet can hide its far side.
+pub fn orbit(mut f: Frame, cam: nebula.m3.Cam, radius: f32, tilt_x: f32, tilt_z: f32, at: f32, ink: ui.Color) {
+    let n: u64 = 96
+    let prev = cam.project(cam.view(nebula.m3.v3(radius, 0.0, 0.0).rot_x(tilt_x).rot_z(tilt_z)))
+    let prev_ink = ink.with_alpha(0.0)
+    let here = std.f32.rem_euclid(at, TAU)
+    for i in 1..=n {
+        let a = i.to_f32() / n.to_f32() * TAU
+        let p = nebula.m3.v3(radius * std.f32.cos(a), 0.0, radius * std.f32.sin(a)).rot_x(tilt_x).rot_z(tilt_z)
+        let s = cam.project(cam.view(p))
+        let behind = std.f32.rem_euclid(here - a, TAU) / TAU
+        let tail = (1.0 - behind) * (1.0 - behind) * (1.0 - behind) * (1.0 - behind)
+        let cur_ink = ink.with_alpha(0.16 + 0.84 * tail)
+        if s.k > 0.0 && prev.k > 0.0 && i > 1 {
+            f.ribbon(prev, s, 1.4 + 2.2 * tail, prev_ink, cur_ink, (prev.z + s.z) * 0.5)
+        }
+        prev = s
+        prev_ink = cur_ink
+    }
+    let sat = cam.project(cam.view(nebula.m3.v3(radius * std.f32.cos(here), 0.0, radius * std.f32.sin(here)).rot_x(tilt_x).rot_z(tilt_z)))
+    if sat.k > 0.0 {
+        let size = sat.k * 0.055
+        f.glow(sat, size * 2.0, ink.with_alpha(0.45), sat.z)
+        f.glow(sat, size, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, sat.z - 0.02)
+    }
+}
+
+/// The camera for the current state: it circles the model and nods slowly, and the mouse can turn and tip it.
+pub fn camera(s: nebula.sim.State, w: f32, h: f32) -> nebula.m3.Cam {
+    let top_down: f32 = if s.mesh == nebula.sim.MESH_TERRAIN { 0.62 } else { 0.34 }
+    nebula.m3.Cam {
+        yaw: s.yaw
+        pitch: top_down + 0.09 * std.f32.sin(s.t * 0.27) + s.tip
+        dist: 4.7
+        focal: h * 1.32
+        cx: w * 0.5
+        cy: h * 0.52
+    }
+}
+
+/// How big a ball of `radius` looks on screen, in points.
+pub fn ball_radius(cam: nebula.m3.Cam, radius: f32) -> f32 {
+    cam.focal * radius / std.f32.sqrt(cam.dist * cam.dist - radius * radius)
+}
+
+/// Every triangle of the viewport for this frame, ready to draw in order.
+pub fn build(s: nebula.sim.State, w: f32, h: f32) -> Vec<ui.engine.TriInst> {
+    let cam = camera(s, w, h)
+    let f = Frame {}
+    stars(mut f, cam, s.t, w, h)
+    if s.mesh == nebula.sim.MESH_GLOBE {
+        model(mut f, cam, s.mesh, s.t, 56, 30, true, s.holo)
+        orbit(mut f, cam, 1.62, 0.45, 0.30, s.t * 1.1, ui.Color { r: 0.05, g: 0.80, b: 1.0, a: 1.0 })
+        orbit(mut f, cam, 1.95, -0.95, 0.75, s.t * 0.74 + 2.0, ui.Color { r: 1.0, g: 0.10, b: 0.70, a: 1.0 })
+        orbit(mut f, cam, 2.32, 1.25, -0.40, s.t * 0.52 + 4.0, ui.Color { r: 1.0, g: 0.55, b: 0.08, a: 1.0 })
+    } else if s.mesh == nebula.sim.MESH_TORUS {
+        model(mut f, cam, s.mesh, s.t, 180, 12, true, s.holo)
+    } else {
+        model(mut f, cam, s.mesh, s.t, 46, 46, false, s.holo)
+    }
+    f.sorted()
+}

@@ -1,0 +1,253 @@
+/// The window's layout: header, headline numbers, the 3D view, and the charts beside it.
+namespace nebula
+
+pub const W: f32 = 1400.0
+pub const H: f32 = 860.0
+const PAD: f32 = 20.0
+const GAP: f32 = 16.0
+const VIEW_W: f32 = 780.0
+const VIEW_H: f32 = 608.0
+const SIDE_W: f32 = 564.0
+const KPI_W: f32 = 328.0
+
+fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn bg() -> ui.Color { hex(0x060912u32) }
+fn panel() -> ui.Color { hex(0x0D1426u32) }
+fn edge() -> ui.Color { hex(0x2A3A6Bu32) }
+fn white() -> ui.Color { hex(0xFFFFFFu32) }
+fn soft() -> ui.Color { hex(0xCFE0FFu32) }
+fn cyan() -> ui.Color { hex(0x3DE8FFu32) }
+fn pink() -> ui.Color { hex(0xFF5AD9u32) }
+fn amber() -> ui.Color { hex(0xFFC24Bu32) }
+fn green() -> ui.Color { hex(0x4DFFA8u32) }
+fn red() -> ui.Color { hex(0xFF6B81u32) }
+
+fn text(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+}
+
+fn caps(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, letter_spacing: 1.4 } })
+}
+
+fn card(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(panel()), radius: 14.0, border_w: 1.0, border: .Some(edge())
+        pad: ui.Insets.all(16.0), clip_children: true
+    })
+}
+
+/// A header button. `on` marks the active choice.
+fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let fill = if on { hex(0x1B6FFFu32) } else { hex(0x16203Du32) }
+    let st = v.style(ui.Style {
+        bg: .Some(fill), hover_bg: .Some(hex(0x2A7BFFu32)), pressed_bg: .Some(hex(0x0F4FD0u32))
+        radius: 9.0, border_w: 1.0, border: .Some(if on { hex(0x8FB8FFu32) } else { edge() })
+        pad: ui.Insets.xy(14.0, 9.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+        v.text("t", label, text(mut v, 15.0, ui.FACE_SEMIBOLD, white()))
+    }
+    v.on_click(move msg)
+}
+
+fn header(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    v.row("header", ui.Box { h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.canvas("logo", ui.Size { w: 40.0, h: 40.0 }) { mut c, _ => nebula.charts.logo(mut c, 40.0, cyan(), pink()) }
+        v.col("name", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+            v.text("title", "NEBULA", v.style(ui.Style { color: .Some(white()), font: ui.Font { size_pt: 25.0, face: ui.FACE_BOLD, letter_spacing: 3.0 } }))
+            v.text("sub", "Orbital operations console, drawn live by Blood", text(mut v, 14.0, ui.FACE_MEDIUM, soft()))
+        }
+        v.space()
+        chip(mut v, "m0", "1  Globe", s.mesh == nebula.sim.MESH_GLOBE, .Mesh(nebula.sim.MESH_GLOBE))
+        chip(mut v, "m1", "2  Knot", s.mesh == nebula.sim.MESH_TORUS, .Mesh(nebula.sim.MESH_TORUS))
+        chip(mut v, "m2", "3  Waves", s.mesh == nebula.sim.MESH_TERRAIN, .Mesh(nebula.sim.MESH_TERRAIN))
+        v.spacer("gap1", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+        chip(mut v, "holo", "H  Hologram", s.holo, .Holo)
+        chip(mut v, "pause", if s.paused { "Space  Resume" } else { "Space  Pause" }, s.paused, .Pause)
+        v.spacer("gap2", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+        chip(mut v, "slower", "-", false, .Slower)
+        v.text("speed", "Speed ${s.speed}", text(mut v, 15.0, ui.FACE_SEMIBOLD, white()))
+        chip(mut v, "faster", "+", false, .Faster)
+    }
+}
+
+fn kpi(s: nebula.sim.State, mut v: ui.View<Msg>, k: u64, name: str, value: str, unit: str, ink: ui.Color) {
+    v.col("kpi${k}", ui.Box { w: .Fixed { pt: KPI_W }, h: .Fill, gap: 7.0, style: card(mut v) }) { mut v =>
+        let was = s.kpi_was[k]
+        let change = if was > 0.0 { (s.kpi[k] - was) / was * 100.0 } else { 0.0 }
+        let rising = change >= 0.0
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            v.text("name", name, caps(mut v, soft()))
+            v.space()
+            let sign = if rising { "+" } else { "-" }
+            v.text("delta", "${sign}${nebula.sim.fmt2(std.f32.abs(change))}%", text(mut v, 14.0, ui.FACE_BOLD, if rising { green() } else { amber() }))
+        }
+        v.row("value", ui.Box { gap: 7.0, align: .Baseline }) { mut v =>
+            v.text("n", value, v.style(ui.Style { color: .Some(white()), font: ui.Font { size_pt: 34.0, face: ui.FACE_BOLD, tabular_digits: true } }))
+            v.text("u", unit, text(mut v, 15.0, ui.FACE_SEMIBOLD, ink))
+        }
+        v.canvas("spark", ui.Size { w: KPI_W - 34.0, h: 30.0 }) { mut c, _ => nebula.charts.spark(mut c, s, k, KPI_W - 34.0, 30.0, ink) }
+    }
+}
+
+fn kpis(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    v.row("kpis", ui.Box { h: .Fixed { pt: 128.0 }, gap: GAP }) { mut v =>
+        kpi(s, mut v, 0, "THROUGHPUT", nebula.sim.fmt1(s.kpi[0]), "Gb/s", cyan())
+        kpi(s, mut v, 1, "LATENCY", nebula.sim.fmt1(s.kpi[1]), "ms", pink())
+        kpi(s, mut v, 2, "SATELLITES ONLINE", "${s.kpi[2].to_u64()}", "of 128", green())
+        kpi(s, mut v, 3, "UPTIME", nebula.sim.fmt2(s.kpi[3]), "%", amber())
+    }
+}
+
+fn model_name(mesh: u8) -> str {
+    if mesh == nebula.sim.MESH_GLOBE { return "PLANET AND THREE SATELLITES" }
+    if mesh == nebula.sim.MESH_TORUS { return "TREFOIL KNOT" }
+    "WAVE FIELD"
+}
+
+fn viewport(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    let tris = nebula.scene.build(s, VIEW_W, VIEW_H)
+    let cam = nebula.scene.camera(s, VIEW_W, VIEW_H)
+    let halo: f32 = if s.mesh == nebula.sim.MESH_GLOBE && !s.holo { nebula.scene.ball_radius(cam, 1.25) } else { 0.0 }
+    let st = v.style(ui.Style {
+        radius: 14.0, border_w: 1.0, border: .Some(edge()), clip_children: true
+        gradient: .Some(ui.Gradient { from: hex(0x0B1633u32), to: hex(0x02030Au32), vertical: true })
+    })
+    v.stack("view", ui.Box { w: .Fixed { pt: VIEW_W }, h: .Fixed { pt: VIEW_H }, style: st }) { mut v =>
+        v.on_drag { ev => .Some(Msg.Drag(ev)) }
+        v.tris(tris.view_of())
+        v.canvas("hud", ui.Size { w: VIEW_W, h: VIEW_H }) { mut c, _ => nebula.charts.hud(mut c, VIEW_W, VIEW_H, cam.cx, cam.cy, halo, cyan()) }
+        v.col("labels", ui.Box { h: .Fill, pad: ui.Insets.all(30.0) }) { mut v =>
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.col("what", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                    v.text("a", "3D VIEW", caps(mut v, cyan()))
+                    v.text("b", model_name(s.mesh), text(mut v, 19.0, ui.FACE_BOLD, white()))
+                }
+                v.space()
+                v.text("live", if s.paused { "PAUSED" } else { "LIVE" }, caps(mut v, if s.paused { amber() } else { green() }))
+            }
+            v.space()
+            v.row("bottom", ui.Box { align: .End }) { mut v =>
+                v.text("tris", if s.dragging { "Turning the view" } else { "Drag to turn  ·  ${tris.len()} triangles" }, text(mut v, 15.0, ui.FACE_SEMIBOLD, white()))
+                v.space()
+                v.text("clock", "T+ ${nebula.sim.clock(s.tick)}", v.style(ui.Style { color: .Some(white()), font: ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD, tabular_digits: true } }))
+            }
+        }
+    }
+}
+
+fn legend(mut v: ui.View<Msg>, key: str, label: str, ink: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { bg: .Some(ink), radius: 6.0 }) })
+        v.text("t", label, text(mut v, 14.0, ui.FACE_SEMIBOLD, white()))
+    }
+}
+
+fn traffic(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    let cw = SIDE_W - 34.0
+    v.col("traffic", ui.Box { h: .Fixed { pt: 240.0 }, gap: 12.0, style: card(mut v) }) { mut v =>
+        v.row("top", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+            v.text("name", "NETWORK TRAFFIC", caps(mut v, soft()))
+            v.space()
+            legend(mut v, "up", "Uplink", cyan())
+            legend(mut v, "down", "Downlink", pink())
+        }
+        v.canvas("chart", ui.Size { w: cw, h: 172.0 }) { mut c, _ =>
+            nebula.charts.traffic(mut c, s, cw, 172.0, cyan(), pink(), hex(0x3A4C85u32))
+        }
+    }
+}
+
+fn dial(s: nebula.sim.State, mut v: ui.View<Msg>, i: u64, name: str, ink: ui.Color) {
+    v.col("dial${i}", ui.Box { w: .Fixed { pt: 84.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.stack("ring", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 84.0 } }) { mut v =>
+            v.canvas("c", ui.Size { w: 84.0, h: 84.0 }) { mut c, _ => nebula.charts.gauge(mut c, s.gauge[i], 84.0, ink, hex(0x24325Eu32)) }
+            v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("n", "${(s.gauge[i] * 100.0 + 0.5).to_u64()}%", v.style(ui.Style { color: .Some(white()), font: ui.Font { size_pt: 19.0, face: ui.FACE_BOLD, tabular_digits: true, align: .Center } }))
+            }
+        }
+        v.text("name", name, caps(mut v, soft()))
+    }
+}
+
+fn dials(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    v.col("dials", ui.Box { w: .Fixed { pt: 316.0 }, h: .Fill, gap: 10.0, style: card(mut v) }) { mut v =>
+        v.text("name", "GROUND STATION", caps(mut v, soft()))
+        v.row("row", ui.Box { gap: 16.0 }) { mut v =>
+            dial(s, mut v, 0, "CPU", cyan())
+            dial(s, mut v, 1, "MEMORY", pink())
+            dial(s, mut v, 2, "LINK", green())
+        }
+    }
+}
+
+fn load(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    let cw = SIDE_W - 316.0 - GAP - 34.0
+    v.col("load", ui.Box { h: .Fill, gap: 12.0, style: card(mut v) }) { mut v =>
+        v.text("name", "NODE LOAD", caps(mut v, soft()))
+        v.canvas("bars", ui.Size { w: cw, h: 104.0 }) { mut c, _ => nebula.charts.bars(mut c, s, cw, 104.0, cyan(), pink()) }
+    }
+}
+
+const EVENTS: [str; 6] = [
+    "Link established", "Handoff complete", "Telemetry burst received",
+    "Orbit correction applied", "Signal degraded", "Packet loss spike",
+]
+
+fn event_ink(kind: u8) -> ui.Color {
+    if kind < 2u8 { return green() }
+    if kind < 4u8 { return cyan() }
+    if kind == 4u8 { return amber() }
+    red()
+}
+
+fn log(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    v.col("log", ui.Box { h: .Fill, gap: 9.0, style: card(mut v) }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            v.text("name", "EVENT LOG", caps(mut v, soft()))
+            v.space()
+            v.text("count", "${s.events} events", text(mut v, 14.0, ui.FACE_SEMIBOLD, white()))
+        }
+        for i in 0..4u64 {
+            let kind = s.log_kind[i]
+            v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(event_ink(kind)), radius: 5.0 }) })
+                v.text("at", nebula.sim.clock(s.log_at[i]), v.style(ui.Style { color: .Some(soft()), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, tabular_digits: true } }))
+                v.text("node", "SAT-${s.log_node[i].to_u64() + 100}", text(mut v, 14.0, ui.FACE_BOLD, event_ink(kind)))
+                v.text("what", EVENTS[kind.to_u64()], text(mut v, 14.5, ui.FACE_MEDIUM, white()))
+            }
+        }
+    }
+}
+
+/// Draws the whole window for state `s`.
+pub fn draw(s: nebula.sim.State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(bg()), pad: ui.Insets.all(PAD) })
+    v.col("root", ui.Box { h: .Fill, gap: GAP, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods {}, Msg.Mesh(nebula.sim.MESH_GLOBE))
+        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods {}, Msg.Mesh(nebula.sim.MESH_TORUS))
+        v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods {}, Msg.Mesh(nebula.sim.MESH_TERRAIN))
+        v.key(ui.KeyIn.Char { ch: 104u32 }, ui.Mods {}, Msg.Holo)
+        v.key(ui.KeyIn.Space, ui.Mods {}, Msg.Pause)
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods {}, Msg.Faster)
+        v.key(ui.KeyIn.Char { ch: 43u32 }, ui.Mods { shift: true }, Msg.Faster)
+        v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods {}, Msg.Slower)
+        v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods {}, Msg.Level)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        header(s, mut v)
+        kpis(s, mut v)
+        v.row("main", ui.Box { h: .Fill, gap: GAP }) { mut v =>
+            viewport(s, mut v)
+            v.col("side", ui.Box { h: .Fill, gap: GAP }) { mut v =>
+                traffic(s, mut v)
+                v.row("mid", ui.Box { h: .Fixed { pt: 176.0 }, gap: GAP }) { mut v =>
+                    dials(s, mut v)
+                    load(s, mut v)
+                }
+                log(s, mut v)
+            }
+        }
+    }
+}

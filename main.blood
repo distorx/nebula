@@ -1,0 +1,71 @@
+/// Nebula: a live dashboard with a software 3D view, as a demo of the Blood language and its
+/// `ui` library. All data is invented by `nebula.sim`.
+namespace nebula
+
+/// Everything the window can be told to do.
+@derive(Copy, Eq)
+pub enum Msg {
+    /// One frame of time has passed.
+    Tick
+    Mesh(u8)
+    Holo
+    Pause
+    Faster
+    Slower
+    /// The mouse is dragging the 3D view.
+    Drag(ui.DragEvent)
+    /// Put the 3D view back to its starting tilt.
+    Level
+    Quit
+}
+
+/// Applies `msg` to the state. `Tick` books the next tick, which keeps the animation running.
+pub fn on(mut s: nebula.sim.State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.locked && !(msg is .Tick) { return move cmds }
+    match msg {
+        .Tick => {
+            s.step()
+            cmds.after(std.time.millis(16), .Tick)
+        }
+        .Mesh(kind) => s.mesh = kind
+        .Holo => s.holo = !s.holo
+        .Pause => s.paused = !s.paused
+        .Faster => { if s.speed < 5 { s.speed += 1 } }
+        .Slower => { if s.speed > 1 { s.speed -= 1 } }
+        .Drag(ev) => {
+            if ev.kind is .Start { s.grab() }
+            else if ev.kind is .Move { s.turn(ev.dx, ev.dy) }
+            else { s.release() }
+        }
+        .Level => s.tip = 0.0
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+/// Opens the window and runs until it is closed. Returns 2 if no window could be opened.
+pub fn main() -> u8 {
+    let shot = provide { std.sys.Host } { std.sys.Env.var("NEBULA_SHOT") ?? "" }
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(W, H, "Nebula", .Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(W, H)
+        let state = start_state(shot)
+        ui.dispatch_with(mut scene, mut state, Msg.Tick, draw, on)
+        sh.run_with(mut scene, mut state, 16u64, draw, on)
+        0u8
+    }
+}
+
+/// The first state. `NEBULA_SHOT` starts in screenshot mode: it names the model (`globe`, `knot`
+/// or `waves`, with `-holo` added for hologram mode) and makes the window ignore input.
+fn start_state(shot: str) -> nebula.sim.State {
+    let s = nebula.sim.State.new()
+    if shot == "" { return s }
+    s.locked = true
+    if shot.starts_with("knot") { s.mesh = nebula.sim.MESH_TORUS }
+    if shot.starts_with("waves") { s.mesh = nebula.sim.MESH_TERRAIN }
+    s.holo = shot.ends_with("-holo")
+    s
+}

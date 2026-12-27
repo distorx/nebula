@@ -1,0 +1,211 @@
+/// The demo's state and its invented live data. Everything is made up by a small random
+/// generator: no network, no files, no clock.
+namespace nebula.sim
+
+/// Samples kept in each of the two traffic series.
+pub const SERIES: u64 = 60u64
+/// Samples kept in each KPI sparkline.
+pub const SPARK: u64 = 32u64
+/// Ticks between two new data samples (a tick is about 16 ms).
+pub const BEAT: u64 = 20u64
+pub const BARS: u64 = 12u64
+pub const LOG: u64 = 6u64
+
+/// Which 3D model the viewport shows.
+pub const MESH_GLOBE: u8 = 0u8
+pub const MESH_TORUS: u8 = 1u8
+pub const MESH_TERRAIN: u8 = 2u8
+
+@derive(Copy)
+pub struct State {
+    tick: u64 = 0u64
+    paused: bool = false
+    /// Screenshot mode: buttons and keys do nothing, so a scripted run keeps the chosen view.
+    locked: bool = false
+    holo: bool = false
+    mesh: u8 = 0u8
+    /// Rotation speed step, 1 to 5.
+    speed: u64 = 2u64
+    /// Scene time in seconds; stops while paused.
+    t: f32 = 0.0
+    /// How far the 3D view is turned around, in radians. Grows on its own unless a drag holds it.
+    yaw: f32 = 0.0
+    /// How far the mouse has tipped the 3D view up or down, in radians.
+    tip: f32 = 0.0
+    dragging: bool = false
+    /// `yaw` and `tip` when the current drag started.
+    drag_yaw: f32 = 0.0
+    drag_tip: f32 = 0.0
+    rng: u64 = 0x2545F4914F6CDD1Du64
+    up: [f32; 60] = [0.5; 60]
+    down: [f32; 60] = [0.5; 60]
+    kpi: [f32; 4] = [0.0; 4]
+    kpi_was: [f32; 4] = [0.0; 4]
+    /// Four sparklines of `SPARK` samples each, one after the other.
+    hist: [f32; 128] = [0.5; 128]
+    bars: [f32; 12] = [0.4; 12]
+    bars_to: [f32; 12] = [0.4; 12]
+    gauge: [f32; 3] = [0.5; 3]
+    gauge_to: [f32; 3] = [0.5; 3]
+    log_kind: [u8; 6] = [0u8; 6]
+    log_node: [u8; 6] = [0u8; 6]
+    log_at: [u64; 6] = [0u64; 6]
+    events: u64 = 0u64
+}
+
+/// The next random number in `[0, 1)`.
+pub fn State.rand(mut s: State) -> f32 {
+    let x = s.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    s.rng = x
+    (x >> 40).to_f32() / 16777216.0
+}
+
+fn clamp01(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+
+/// A value near `v` that also drifts back toward `home`.
+fn wander(mut s: State, v: f32, home: f32, step: f32) -> f32 {
+    clamp01(v + (s.rand() - 0.5) * step + (home - v) * 0.06)
+}
+
+/// The four headline numbers, in display units, from the latest samples.
+fn headline(s: State) -> [f32; 4] {
+    let up = s.up[SERIES - 1]
+    let down = s.down[SERIES - 1]
+    [
+        38.0 + up * 64.0,
+        6.0 + (1.0 - up) * 9.0 + down * 14.0,
+        120.0 + std.f32.floor(s.gauge_to[0] * 8.0),
+        99.2 + s.gauge_to[2] * 0.79,
+    ]
+}
+
+/// Adds one data sample: shifts every series left and appends a new value.
+pub fn State.beat(mut s: State) {
+    for i in 0..(SERIES - 1) {
+        s.up[i] = s.up[i + 1]
+        s.down[i] = s.down[i + 1]
+    }
+    s.up[SERIES - 1] = wander(mut s, s.up[SERIES - 2], 0.58, 0.22)
+    s.down[SERIES - 1] = wander(mut s, s.down[SERIES - 2], 0.36, 0.18)
+    for i in 0..BARS { s.bars_to[i] = wander(mut s, s.bars_to[i], 0.5, 0.35) }
+    for i in 0..3u64 { s.gauge_to[i] = wander(mut s, s.gauge_to[i], 0.62, 0.2) }
+    s.kpi_was = s.kpi
+    s.kpi = headline(s)
+    let norm: [f32; 4] = [
+        s.up[SERIES - 1],
+        clamp01((s.kpi[1] - 6.0) / 23.0),
+        s.gauge_to[0],
+        s.gauge_to[2],
+    ]
+    for k in 0..4u64 {
+        let base = k * SPARK
+        for i in 0..(SPARK - 1) { s.hist[base + i] = s.hist[base + i + 1] }
+        s.hist[base + SPARK - 1] = norm[k]
+    }
+    if s.rand() < 0.3 { s.note() }
+}
+
+/// Adds one line to the event log, pushing the oldest out.
+pub fn State.note(mut s: State) {
+    for i in 0..(LOG - 1) {
+        let j = LOG - 1 - i
+        s.log_kind[j] = s.log_kind[j - 1]
+        s.log_node[j] = s.log_node[j - 1]
+        s.log_at[j] = s.log_at[j - 1]
+    }
+    s.log_kind[0] = pick_kind(s.rand())
+    s.log_node[0] = (s.rand() * 48.0).to_u64().to_u8()
+    s.log_at[0] = s.tick
+    s.events += 1
+}
+
+/// Good news is common and trouble is rare.
+fn pick_kind(r: f32) -> u8 {
+    if r < 0.34 { return 0u8 }
+    if r < 0.60 { return 1u8 }
+    if r < 0.78 { return 2u8 }
+    if r < 0.90 { return 3u8 }
+    if r < 0.96 { return 4u8 }
+    5u8
+}
+
+/// A state with full charts and a full log, so the first frame already looks alive.
+pub fn State.new() -> State {
+    let s = State {}
+    for _i in 0..90u64 {
+        s.tick += BEAT
+        s.beat()
+    }
+    for _i in 0..LOG {
+        s.tick += 431
+        s.note()
+    }
+    s.bars = s.bars_to
+    s.gauge = s.gauge_to
+    s.kpi_was = s.kpi
+    s
+}
+
+/// One frame of time: moves the scene, eases bars and gauges, and adds a sample every `BEAT` ticks.
+pub fn State.step(mut s: State) {
+    s.tick += 1
+    if s.paused { return }
+    let dt = 0.016 * s.speed.to_f32() * 0.5
+    s.t += dt
+    if !s.dragging { s.yaw += dt * 0.42 }
+    for i in 0..BARS { s.bars[i] += (s.bars_to[i] - s.bars[i]) * 0.07 }
+    for i in 0..3u64 { s.gauge[i] += (s.gauge_to[i] - s.gauge[i]) * 0.05 }
+    if s.tick % BEAT == 0 { s.beat() }
+}
+
+/// Radians the view turns for each point the mouse moves.
+pub const DRAG_TURN: f32 = 0.008
+/// The mouse can tip the view this far up or down.
+pub const TIP_MAX: f32 = 1.1
+
+/// A drag begins: remember where the view was and stop it turning on its own.
+pub fn State.grab(mut s: State) {
+    s.dragging = true
+    s.drag_yaw = s.yaw
+    s.drag_tip = s.tip
+}
+
+/// The mouse is `dx`, `dy` points from where the drag began. The surface follows the mouse.
+pub fn State.turn(mut s: State, dx: f32, dy: f32) {
+    if !s.dragging { s.grab() }
+    s.yaw = s.drag_yaw - dx * DRAG_TURN
+    s.tip = std.f32.clamp(s.drag_tip - dy * DRAG_TURN, -TIP_MAX, TIP_MAX)
+}
+
+/// The drag is over: the view turns on its own again from where it was left.
+pub fn State.release(mut s: State) { s.dragging = false }
+
+/// How far the charts have scrolled toward the next sample, in `[0, 1)`.
+pub fn State.phase(s: State) -> f32 {
+    if s.paused { return 0.0 }
+    (s.tick % BEAT).to_f32() / BEAT.to_f32()
+}
+
+/// `x` with one decimal, such as `42.7`.
+pub fn fmt1(x: f32) -> str {
+    let n = (std.f32.max(x, 0.0) * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+/// `x` with two decimals, such as `99.87`.
+pub fn fmt2(x: f32) -> str {
+    let n = (std.f32.max(x, 0.0) * 100.0 + 0.5).to_u64()
+    let frac = n % 100
+    if frac < 10 { "${n / 100}.0${frac}" } else { "${n / 100}.${frac}" }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// Ticks as a clock, `HH:MM:SS`, at 60 ticks a second.
+pub fn clock(ticks: u64) -> str {
+    let secs = ticks / 60
+    "${two(secs / 3600)}:${two((secs / 60) % 60)}:${two(secs % 60)}"
+}

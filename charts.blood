@@ -1,0 +1,109 @@
+/// The 2D charts of the dashboard. Each function paints into a canvas box of the given size.
+namespace nebula.charts
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+fn stroke(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+}
+
+/// A filled line through `n` values read by `at(i)` in `[0, 1]`, scrolled left by `phase` of one
+/// step so new samples slide in smoothly. `fill` is the opacity under the line at its top.
+fn series(mut c: ui.canvas.Ctx, n: u64, at: |u64| -> f32, phase: f32, w: f32, h: f32, ink: ui.Color, width: f32, fill: f32) {
+    let dx = w / (n - 2).to_f32()
+    let off = phase * dx
+    let top: f32 = 4.0
+    let span = h - top - 2.0
+    c.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+    let clear = ink.with_alpha(0.0)
+    let soft = ink.with_alpha(fill)
+    for i in 0..(n - 1) {
+        let x0 = i.to_f32() * dx - off
+        let x1 = x0 + dx
+        let y0 = top + (1.0 - at(i)) * span
+        let y1 = top + (1.0 - at(i + 1)) * span
+        if fill > 0.0 {
+            c.tri(pt(x0, y0), pt(x1, y1), pt(x1, h), soft, soft, clear, 0u32)
+            c.tri(pt(x0, y0), pt(x1, h), pt(x0, h), soft, clear, clear, 0u32)
+        }
+        c.line(pt(x0, y0), pt(x1, y1), stroke(width, ink))
+    }
+    c.clear_clip()
+}
+
+/// The small trend line under headline number `k`.
+pub fn spark(mut c: ui.canvas.Ctx, s: nebula.sim.State, k: u64, w: f32, h: f32, ink: ui.Color) {
+    let base = k * nebula.sim.SPARK
+    series(mut c, nebula.sim.SPARK, { i => s.hist[base + i] }, s.phase(), w, h, ink, 2.2, 0.38)
+}
+
+/// The traffic chart: uplink as a filled line, downlink as a second line, over a faint grid.
+pub fn traffic(mut c: ui.canvas.Ctx, s: nebula.sim.State, w: f32, h: f32, up: ui.Color, down: ui.Color, grid: ui.Color) {
+    for g in 0..4u64 {
+        let y = 4.0 + g.to_f32() * (h - 6.0) / 3.0
+        c.line(pt(0.0, y), pt(w, y), ui.canvas.StrokeStyle { width: 1.0, ink: grid, dash_period: 8.0, dash_duty: 0.45, caps: ui.CAP_DASH })
+    }
+    series(mut c, nebula.sim.SERIES, { i => s.up[i] }, s.phase(), w, h, up, 2.6, 0.42)
+    series(mut c, nebula.sim.SERIES, { i => s.down[i] }, s.phase(), w, h, down, 2.2, 0.0)
+}
+
+/// One bar per node, taller and hotter with load.
+pub fn bars(mut c: ui.canvas.Ctx, s: nebula.sim.State, w: f32, h: f32, cool: ui.Color, hot: ui.Color) {
+    let n = nebula.sim.BARS
+    let slot = w / n.to_f32()
+    let bw = slot * 0.62
+    for i in 0..n {
+        let v = std.f32.clamp(s.bars[i], 0.04, 1.0)
+        let x0 = i.to_f32() * slot + (slot - bw) * 0.5
+        let x1 = x0 + bw
+        let y = h - v * (h - 4.0)
+        let top = ui.Color.mix_srgb(cool, hot, v)
+        let foot = top.with_alpha(0.18)
+        c.tri(pt(x0, y), pt(x1, y), pt(x1, h), top, top, foot, 0u32)
+        c.tri(pt(x0, y), pt(x1, h), pt(x0, h), top, foot, foot, 0u32)
+        c.line(pt(x0 + 1.0, y), pt(x1 - 1.0, y), stroke(2.4, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.9 }))
+    }
+}
+
+/// A three-quarter ring filled to `level` in `[0, 1]`.
+pub fn gauge(mut c: ui.canvas.Ctx, level: f32, size: f32, ink: ui.Color, track: ui.Color) {
+    let mid = pt(size * 0.5, size * 0.5)
+    let r = size * 0.5 - 6.0
+    c.arc(mid, r, 2.356, 7.069, stroke(7.0, track))
+    c.ring(mid, r, 2.356, 7.069, std.f32.clamp(level, 0.02, 1.0), stroke(7.0, ink))
+}
+
+/// The spinning mark beside the title.
+pub fn logo(mut c: ui.canvas.Ctx, size: f32, a: ui.Color, b: ui.Color) {
+    let mid = pt(size * 0.5, size * 0.5)
+    c.arc(mid, size * 0.44, 0.0, 4.4, ui.canvas.StrokeStyle { width: 3.0, ink: a, caps: ui.CAP_ROUND, drift: ui.canvas.Drift.Spin { rad_per_s: 1.6 } })
+    c.arc(mid, size * 0.27, 1.0, 5.0, ui.canvas.StrokeStyle { width: 3.0, ink: b, caps: ui.CAP_ROUND, drift: ui.canvas.Drift.Spin { rad_per_s: -2.4 } })
+    c.arc(mid, size * 0.08, 0.0, 6.2832, stroke(3.5, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }))
+}
+
+/// The frame drawn over the 3D view: corner brackets, slow rings around the model, and a soft
+/// halo of air around the planet when `halo` is above zero (its radius in points).
+pub fn hud(mut c: ui.canvas.Ctx, w: f32, h: f32, cx: f32, cy: f32, halo: f32, ink: ui.Color) {
+    let m: f32 = 14.0
+    let l: f32 = 26.0
+    let st = stroke(2.0, ink.with_alpha(0.9))
+    c.line(pt(m, m), pt(m + l, m), st)
+    c.line(pt(m, m), pt(m, m + l), st)
+    c.line(pt(w - m, m), pt(w - m - l, m), st)
+    c.line(pt(w - m, m), pt(w - m, m + l), st)
+    c.line(pt(m, h - m), pt(m + l, h - m), st)
+    c.line(pt(m, h - m), pt(m, h - m - l), st)
+    c.line(pt(w - m, h - m), pt(w - m - l, h - m), st)
+    c.line(pt(w - m, h - m), pt(w - m, h - m - l), st)
+    let mid = pt(cx, cy)
+    if halo > 0.0 {
+        for i in 0..6u64 {
+            let k = i.to_f32()
+            c.arc(mid, halo + 1.5 + k * 2.6, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.2, ink: ui.Color { r: 0.10, g: 0.55, b: 1.0, a: 0.30 - k * 0.048 } })
+        }
+    }
+    let big = std.f32.min(w, h) * 0.47
+    c.arc(mid, big, 0.3, 1.5, ui.canvas.StrokeStyle { width: 1.6, ink: ink.with_alpha(0.75), caps: ui.CAP_ROUND, drift: ui.canvas.Drift.Spin { rad_per_s: 0.35 } })
+    c.arc(mid, big, 3.4, 4.6, ui.canvas.StrokeStyle { width: 1.6, ink: ink.with_alpha(0.75), caps: ui.CAP_ROUND, drift: ui.canvas.Drift.Spin { rad_per_s: 0.35 } })
+    c.arc(mid, big + 9.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.0, ink: ink.with_alpha(0.35), dash_period: 10.0, dash_duty: 0.3, caps: ui.CAP_DASH, drift: ui.canvas.Drift.Spin { rad_per_s: -0.12 } })
+}

@@ -1,0 +1,76 @@
+/// Small 3D vector and camera math for the software renderer. No UI types here, so it is easy to test.
+namespace nebula.m3
+
+/// A point or direction in 3D.
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+pub fn V3.scale(a: V3, k: f32) -> V3 { V3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+/// `a` scaled to length 1, or `a` itself when it is too short to scale.
+pub fn V3.norm(a: V3) -> V3 {
+    let l = a.len()
+    if l < 0.000001 { return a }
+    a.scale(1.0 / l)
+}
+
+/// Turns `p` around the vertical (Y) axis by `rad`.
+pub fn V3.rot_y(p: V3, rad: f32) -> V3 {
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    V3 { x: p.x * c + p.z * s, y: p.y, z: p.z * c - p.x * s }
+}
+
+/// Turns `p` around the horizontal (X) axis by `rad`.
+pub fn V3.rot_x(p: V3, rad: f32) -> V3 {
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    V3 { x: p.x, y: p.y * c - p.z * s, z: p.y * s + p.z * c }
+}
+
+/// Turns `p` around the depth (Z) axis by `rad`.
+pub fn V3.rot_z(p: V3, rad: f32) -> V3 {
+    let c = std.f32.cos(rad)
+    let s = std.f32.sin(rad)
+    V3 { x: p.x * c - p.y * s, y: p.x * s + p.y * c, z: p.z }
+}
+
+/// A camera that looks along +Z from `dist` units behind the origin. `yaw` and `pitch` turn the
+/// world in front of it; `focal` is the zoom in points; `cx`, `cy` is the screen centre.
+@derive(Copy)
+pub struct Cam { yaw: f32, pitch: f32, dist: f32, focal: f32, cx: f32, cy: f32 }
+
+/// A point on screen with the depth it came from (larger `z` is farther away).
+@derive(Copy)
+pub struct Spot { x: f32, y: f32, z: f32, k: f32 }
+
+/// `p` in camera space: world turned by yaw, then pitch.
+pub fn Cam.view(c: Cam, p: V3) -> V3 { p.rot_y(c.yaw).rot_x(c.pitch) }
+
+/// Projects a camera-space point to the screen. `k` is the scale at that depth, 0 when the point
+/// is behind the camera.
+pub fn Cam.project(c: Cam, p: V3) -> Spot {
+    let d = p.z + c.dist
+    if d < 0.05 { return Spot { x: c.cx, y: c.cy, z: p.z, k: 0.0 } }
+    let k = c.focal / d
+    Spot { x: c.cx + p.x * k, y: c.cy - p.y * k, z: p.z, k }
+}
+
+/// Twice the signed area of the screen triangle `a`, `b`, `c`. The sign tells which way it faces.
+pub fn area2(a: Spot, b: Spot, c: Spot) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
